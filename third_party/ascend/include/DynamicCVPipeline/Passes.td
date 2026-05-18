@@ -14,7 +14,13 @@ def AddDynamicCVPipeline : Pass<"add_dynamic_cv_pipeline", "mlir::ModuleOp"> {
     let options = [
         Option<"compileOn91095", "compile-on-910-95",
         "bool", /*default*/"false",
-        "compile on 910_95">
+        "compile on 910_95">,
+        Option<"computeBlockOnly", "compute-block-only",
+        "bool", /*default*/"false",
+        "stop before SplitDataflow and keep the compute block planning result">,
+        Option<"afterComputeBlock", "after-compute-block",
+        "bool", /*default*/"false",
+        "reorder by block_id once after ComputeBlockOpt, then SplitDataflow and the rest">
     ];
     let dependentDialects = ["hivm::HIVMDialect", "bufferization::BufferizationDialect", "scope::ScopeDialect", "annotation::AnnotationDialect", "LLVM::LLVMDialect"];
 }

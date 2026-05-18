@@ -20,6 +20,8 @@ Cube 与 Vector 在物理硬件上彼此独立，但在算子计算中存在紧�
 6. **`AddControlFlowCondition`**: 构建控制流条件管线（子 Pass 详解见下节）。
 7. **`RemoveAttributes`**: 清理临时 `ssbuffer.*` 标记属性，恢复规范 MLIR 结构。
 
+- **调试断点**（`add_dynamic_cv_pipeline` 的 pass option）：`compute-block-only` 在 `ComputeBlockOpt` 之后返回，产出保留 `ssbuffer.block_id`/`core_type` 的 compute block 规划结果；`after-compute-block` 在同一位置插一次 `ReorderOpsByBlockId` 再进 `SplitDataflow`；两者同时为 true 时 `compute-block-only` 优先。`getDependentDialects` 始终按全量管线登记。
+
 ---
 
 ## 3. 控制流条件子管线 (`AddControlFlowCondition`)

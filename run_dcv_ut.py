@@ -46,7 +46,8 @@ def find_filecheck():
 
 FILECHECK = find_filecheck()
 UT_ROOT = f"{REPO}/third_party/ascend/unittest/Conversion/General/DynamicCVPipeline"
-DIRS = ["PlanComputeBlock", "StandardizeOp", "SplitDataflow", "ComputeBlockOpt"]
+DIRS = ["PlanComputeBlock", "StandardizeOp", "SplitDataflow", "ComputeBlockOpt",
+        "AddDynamicCVPipeline"]
 
 files = sorted(
     f

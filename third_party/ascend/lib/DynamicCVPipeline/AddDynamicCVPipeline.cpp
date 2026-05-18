@@ -20,22 +20,20 @@
  * THE SOFTWARE.
  */
 
-#include "llvm/ADT/STLExtras.h"
-#include "llvm/Support/Debug.h"
+#include <cstdint>
+#include <optional>
 
-#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/WalkResult.h"
-#include "llvm/Support/Debug.h"
-#include <cstdint>
-#include <optional>
 
 #include "ascend/include/DynamicCVPipeline/AddControlFlowCondition.h"
 #include "ascend/include/DynamicCVPipeline/AllocMultiCache.h"
@@ -45,6 +43,7 @@
 #include "ascend/include/DynamicCVPipeline/Common/Utils.h"
 #include "ascend/include/DynamicCVPipeline/Passes.h"
 #include "ascend/include/DynamicCVPipeline/PlanComputeBlock/Passes.h"
+#include "ascend/include/DynamicCVPipeline/PlanComputeBlock/ReorderOpsByBlockId.h"
 #include "ascend/include/DynamicCVPipeline/PlanComputeBlockPass.h"
 #include "ascend/include/DynamicCVPipeline/PreCheckAvailable.h"
 #include "ascend/include/DynamicCVPipeline/ProtectTcbReuse.h"
@@ -55,6 +54,7 @@
 
 #include "DynamicCVPipeline/Common/FallbackHelper.h"
 #include "DynamicCVPipeline/Common/TcbPoolUtils.h"
+#include "triton/Tools/Sys/GetEnv.hpp"
 
 static constexpr const char *DEBUG_TYPE = "add-dynamic-cv-pipeline";
 static constexpr unsigned MAX_RETRY_TIMES = 2;
@@ -75,13 +75,26 @@ static std::optional<int64_t> getErrorCode(ModuleOp moduleOp) {
                      : std::nullopt;
 }
 
-static inline void addPasses(OpPassManager &pm, bool outerMainLoop) {
+/// Build the dynamic CV pipeline shared by the real run and the dialect
+/// registry.
+/// \p computeBlockOnly stops right after the compute block stage, i.e. before
+/// SplitDataflow; \p afterComputeBlock inserts one more block_id reorder at
+/// that same point; computeBlockOnly wins when both are set.
+static inline void addPasses(OpPassManager &pm, bool outerMainLoop,
+                             bool computeBlockOnly, bool afterComputeBlock) {
   pm.addPass(createPreCheckAvailablePass());
   pm.addPass(createStandardizeOpPass());
-  if (outerMainLoop)
+  if (outerMainLoop) {
     pm.addPass(createNormalizeOuterLoopPass(/*discoverMainLoop=*/true));
+  }
   pm.addPass(createPlanComputeBlockPass());
   pm.addPass(createComputeBlockOptPass());
+  if (computeBlockOnly) {
+    return;
+  }
+  if (afterComputeBlock) {
+    pm.addPass(createReorderOpsByBlockIdPass());
+  }
   pm.addPass(createSplitDataflowPass());
   pm.addPass(createAnalyzeDataFlowPass());
   pm.addPass(createProtectTcbReusePass());
@@ -97,7 +110,10 @@ void AddDynamicCVPipelinePass::getDependentDialects(
   Base::getDependentDialects(registry);
   OpPassManager tempPM(ModuleOp::getOperationName());
   // StandardizeOp registers the dialects needed by NormalizeOuterLoop.
-  addPasses(tempPM, /*outerMainLoop=*/false);
+  // The registry must cover the superset, so ignore the stopping option and
+  // keep the optional reorder that afterComputeBlock would add.
+  addPasses(tempPM, /*outerMainLoop=*/false, /*computeBlockOnly=*/false,
+            /*afterComputeBlock=*/true);
   tempPM.getDependentDialects(registry);
 }
 
@@ -113,6 +129,11 @@ void AddDynamicCVPipelinePass::runOnOperation() {
       static_cast<bool>(moduleOp->removeAttr(CVPipeline::kEnableOuterMainLoop));
 
   LDBG("Enter pass");
+  if (computeBlockOnly) {
+    LDBG("compute-block-only: stop before SplitDataflow");
+  } else if (afterComputeBlock) {
+    LDBG("after-compute-block: extra reorder before SplitDataflow");
+  }
   moduleOp->removeAttr(CVPipeline::ERRCODE_ATTR);
 
   if (!compileOn91095Flag) {
@@ -145,8 +166,16 @@ void AddDynamicCVPipelinePass::runOnOperation() {
 
     // Do not reuse pass instances or partially transformed IR on retry.
     PassManager pm(&getContext(), moduleOp.getOperationName());
-    (void)mlir::applyPassManagerCLOptions(pm);
-    addPasses(pm, enableOuterMainLoop);
+    addPasses(pm, enableOuterMainLoop, static_cast<bool>(computeBlockOnly),
+              static_cast<bool>(afterComputeBlock));
+
+    if (failed(mlir::applyPassManagerCLOptions(pm))) {
+      LDBG("Failed to apply cli options - running in python");
+    }
+
+    if (tools::getBoolEnv("MLIR_ENABLE_DUMP")) {
+      pm.enableIRPrinting();
+    }
 
     // run passes in separate pm, instead of the pipeline to suppress reproducer
     auto result = pm.run(moduleOp);
