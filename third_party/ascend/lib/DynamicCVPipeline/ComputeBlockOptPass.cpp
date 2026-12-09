@@ -20,6 +20,10 @@
  * THE SOFTWARE.
  */
 
+#include "llvm/ADT/SmallVector.h"
+
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
 
@@ -55,7 +59,7 @@ void ComputeBlockOptPass::runOnOperation() {
   pm.addPass(createPosMaskPatternPass());
   pm.addPass(createMergeSameSourceAxisPass());
   pm.addPass(createMergeSmallBlockPass());
-  pm.addPass(createSinkI1ProducersIntoUsersPass());
+  // pm.addPass(createSinkI1ProducersIntoUsersPass());
   pm.addPass(createFixpipeOptPass());
   if (legacy) {
     pm.addPass(createMoveLoadIntoUserPass());

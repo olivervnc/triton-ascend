@@ -583,6 +583,25 @@ void ReorderOpsByBlockIdPass::runOnOperation() {
   LOG_DEBUG("Input mlir:\n" << moduleOp << "\n");
   llvm::dbgs().flush();
 
+  moduleOp->walk([](tensor::ExpandShapeOp esOp) {
+    auto inputType = esOp.getSrcType();
+    if (!inputType) {
+      return;
+    }
+    auto inputShape = inputType.getShape();
+    if (inputShape.size() > 1) {
+      return;
+    }
+    auto users = llvm::SmallVector<Operation *>(esOp->getUsers().begin(),
+                                                esOp->getUsers().end());
+    if (users.size() != 1) {
+      llvm::errs() << esOp << users.size();
+      return;
+    }
+    auto user = users[0];
+    esOp->setAttr(CVPipeline::kBlockId, user->getAttr(CVPipeline::kBlockId));
+  });
+
   auto &aa = getAnalysis<AliasAnalysis>();
   auto memGraph = MemoryDependenceGraph(moduleOp, aa);
   auto bm = ComputeBlockIdManager(moduleOp);

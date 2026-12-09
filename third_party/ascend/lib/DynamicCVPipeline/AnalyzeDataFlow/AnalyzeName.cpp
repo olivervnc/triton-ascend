@@ -40,11 +40,7 @@ using namespace triton;
 
 namespace {
 
-static constexpr llvm::StringLiteral interceptrFunc[]{
-    "kernel_sdpa_bwd_kv",     "_sparse_decode_kernel",
-    "fused_chunk_fwd_kernel", "parallel_nsa_fwd_kernel",
-    "fused_chunk_bwd_kernel", "parallel_nsa_bwd_kernel_dkv",
-    "flash_varlen_fwd_kernel"};
+static constexpr llvm::StringLiteral interceptrFunc[]{""};
 
 static LogicalResult verifyFuncNames(ModuleOp module) {
   bool intercepted = false;

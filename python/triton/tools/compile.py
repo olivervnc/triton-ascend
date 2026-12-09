@@ -194,6 +194,11 @@ def compile_kernel(args: CompileArgs):
         "_placeholder": "",
         "warp_size": target.warp_size,
     }
+    if target.backend == "npu":
+        # NPU AOT: launcher export and template params live in the NPU tools package.
+        from triton.tools.extra.npu.aot import prepare_params
+
+        prepare_params(ccinfo, kernel, signature, constants, out_path, params, arg_names_not_1)
     output_files = []
     backend_name = target.backend
     template_dir = Path(__file__).parent / "extra" / backend_name

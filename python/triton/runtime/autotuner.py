@@ -5,6 +5,8 @@ import time
 import inspect
 import hashlib
 import json
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from functools import cached_property
 from typing import Dict, Tuple, List, Optional
 
@@ -14,6 +16,28 @@ from .errors import OutOfResources, PTXASError, AutotunerError
 from .driver import driver
 from .cache import get_cache_manager, triton_key
 from triton._C.libtriton import get_cache_invalidating_env_vars
+
+
+_autotuning_kernel = ContextVar("triton_autotuning_kernel", default=None)
+
+
+@contextmanager
+def _autotune_scope(kernel):
+    # Scope the default policy to this kernel without changing explicit options.
+    token = _autotuning_kernel.set(kernel)
+    try:
+        yield
+    finally:
+        _autotuning_kernel.reset(token)
+
+
+def _exact_request_scope():
+    from ..compiler import make_backend
+    from .driver import driver
+
+    backend = make_backend(driver.active.get_current_target())
+    factory = getattr(backend, "get_exact_request_scope", None)
+    return nullcontext() if factory is None else factory()
 
 
 class Autotuner(KernelInterface):
@@ -126,7 +150,7 @@ class Autotuner(KernelInterface):
         return self._do_bench
 
     def _bench(self, *args, config, **meta):
-        from ..compiler.errors import CompileTimeAssertionFailure
+        from ..compiler.errors import CompileTimeAssertionFailure, MLIRCompilationError
 
         verbose = knobs.autotuning.print
         if verbose:
@@ -147,10 +171,11 @@ class Autotuner(KernelInterface):
                 config.pre_hook(full_nargs)
             self.pre_hook(full_nargs)
             try:
-                self.fn.run(
-                    *args,
-                    **current,
-                )
+                with _autotune_scope(self.base_fn), _exact_request_scope():
+                    self.fn.run(
+                        *args,
+                        **current,
+                    )
             except Exception as e:
                 try:
                     self.post_hook(full_nargs, exception=e)
@@ -162,7 +187,7 @@ class Autotuner(KernelInterface):
 
         try:
             return self.do_bench(kernel_call, quantiles=(0.5, 0.2, 0.8))
-        except (OutOfResources, CompileTimeAssertionFailure, PTXASError) as e:
+        except (OutOfResources, CompileTimeAssertionFailure, PTXASError, MLIRCompilationError) as e:
             if verbose:
                 print(f"Autotuning failed with {e}")
             return [float("inf"), float("inf"), float("inf")]
@@ -249,11 +274,12 @@ class Autotuner(KernelInterface):
         if config.pre_hook is not None:
             full_nargs = {**self.nargs, **kwargs, **config.all_kwargs()}
             config.pre_hook(full_nargs)
-        ret = self.fn.run(
-            *args,
-            **kwargs,
-            **config.all_kwargs(),
-        )
+        with _autotune_scope(self.base_fn):
+            ret = self.fn.run(
+                *args,
+                **kwargs,
+                **config.all_kwargs(),
+            )
         self.nargs = None
         return ret
 
@@ -288,11 +314,12 @@ class Autotuner(KernelInterface):
         self.nargs = dict(zip(self.arg_names, args))
         ret = []
         for autotune_config in self.prune_configs(kwargs):
-            ret.append(self.fn.warmup(
-                *args,
-                **kwargs,
-                **autotune_config.all_kwargs(),
-            ))
+            with _autotune_scope(self.base_fn), _exact_request_scope():
+                ret.append(self.fn.warmup(
+                    *args,
+                    **kwargs,
+                    **autotune_config.all_kwargs(),
+                ))
         self.nargs = None
         return ret
 

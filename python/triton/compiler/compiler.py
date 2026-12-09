@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextlib import nullcontext
 import hashlib
 import json
 from .._C.libtriton import get_cache_invalidating_env_vars, ir
@@ -10,12 +11,16 @@ from ..runtime.autotuner import OutOfResources
 from ..runtime.cache import get_cache_manager, get_dump_manager, get_override_manager, get_cache_key
 from ..runtime.driver import driver
 from ..tools.disasm import get_sass
+from .errors import MLIRCompilationError
 from pathlib import Path
 import re
 import functools
+import threading
 import os
 import time
 import copy
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 # - ^\s*tt\.func\s+ : match the start of the string, any leading whitespace, the keyword func,
 #    and any following whitespace
@@ -223,7 +228,45 @@ class CompileTimer:
         )
 
 
+_compilation_listener_observer = ContextVar("triton_compilation_listener_observer", default=None)
+
+
+@contextmanager
+def _compilation_listener_scope(before_listener):
+    """Track callback effects for one synchronous JIT continuation."""
+    token = _compilation_listener_observer.set(before_listener)
+    try:
+        yield
+    finally:
+        _compilation_listener_observer.reset(token)
+
+
+def _notify_compilation_listener(listener, **kwargs):
+    before_listener = _compilation_listener_observer.get()
+    if before_listener is not None:
+        before_listener()
+    listener(**kwargs)
+
+
 def compile(src, target=None, options=None, _env_vars=None):
+    # Backends may return a guarded bundle with independently cached variants.
+    # The default path and public call signature remain unchanged.
+    if target is None:
+        target = driver.active.get_current_target()
+    assert isinstance(target, GPUTarget), "target must be of GPUTarget type"
+    backend = make_backend(target)
+    hook = getattr(backend, "compile_bundle", None)
+    if hook is not None and options and options.get("block_batching_factor", 1) != 1:
+        if options["block_batching_factor"] == "auto":
+            env = dict(get_cache_invalidating_env_vars() if _env_vars is None else _env_vars)
+            def compile_variant(variant, frozen_src=None):
+                return _compile(src if frozen_src is None else frozen_src, target, variant, env)
+            return hook(src, options, compile_variant, env_vars=env)
+        return hook(src, options, lambda variant, frozen_src=None: _compile(src if frozen_src is None else frozen_src, target, variant, _env_vars))
+    return _compile(src, target, options, _env_vars)
+
+
+def _compile(src, target=None, options=None, _env_vars=None):
     compilation_listener = knobs.compilation.listener
     if compilation_listener:
         timer = CompileTimer()
@@ -245,7 +288,6 @@ def compile(src, target=None, options=None, _env_vars=None):
     env_vars = get_cache_invalidating_env_vars() if _env_vars is None else _env_vars
     key = get_cache_key(src, backend, options, env_vars=env_vars)
     hash = hashlib.sha256(key.encode("utf-8")).hexdigest()
-    fn_cache_manager = get_cache_manager(hash)
     # For dumping/overriding only hash the source as we want it to be independent of triton
     # core changes to make it easier to track kernels by hash.
     enable_override = knobs.compilation.override
@@ -259,14 +301,19 @@ def compile(src, target=None, options=None, _env_vars=None):
     # the file name to 150 characters to be safe.
     file_name = src.name[:150]
     metadata_filename = f"{file_name}.json"
-    metadata_group = fn_cache_manager.get_group(metadata_filename) or {}
-    metadata_path = metadata_group.get(metadata_filename)
-    always_compile = knobs.compilation.always_compile
+    cache_scope = getattr(backend, "compilation_cache_scope", None)
+    with (cache_scope(src, hash) if cache_scope is not None else nullcontext(get_cache_manager(hash))) as fn_cache_manager:
+        metadata_group = fn_cache_manager.get_group(metadata_filename) or {}
+        metadata_path = metadata_group.get(metadata_filename)
+        always_compile = knobs.compilation.always_compile
+        if not always_compile and metadata_path is not None:
+            # cache hit!
+            res = CompiledKernel(src, metadata_group, hash)
+
     if not always_compile and metadata_path is not None:
-        # cache hit!
-        res = CompiledKernel(src, metadata_group, hash)
         if compilation_listener:
-            compilation_listener(
+            _notify_compilation_listener(
+                compilation_listener,
                 src=src,
                 metadata=res.metadata._asdict(),
                 metadata_group=metadata_group,
@@ -275,89 +322,118 @@ def compile(src, target=None, options=None, _env_vars=None):
             )
         return res
 
-    # initialize metadata
-    metadata = {
-        "hash": hash,
-        "target": target,
-        **options.__dict__,
-        **env_vars,
-    }
-    metadata["triton_version"] = __version__
-    # run compilation pipeline  and populate metadata
-    stages = dict()
-    backend.add_stages(stages, options, src.language)
-    first_stage = list(stages.keys()).index(src.ext)
-    # when the source is an IR file, don't apply the passes related to this stage. This makes it easier to write IR level tests.
-    if ir_source:
-        first_stage += 1
+    writer_factory = getattr(backend, "make_compilation_writer", None)
+    writer_context = (writer_factory(src, options, fn_cache_manager, enable_override)
+                      if writer_factory is not None else nullcontext(fn_cache_manager))
 
-    # For IRSource, we have already grabbed the context + called both
-    # ir.load_dialects and backend.load_dialects.
-    if not isinstance(src, IRSource):
-        context = ir.context()
-        ir.load_dialects(context)
-        backend.load_dialects(context)
+    with writer_context as stage_cache_manager:
+        # initialize metadata
+        metadata = {
+            "hash": hash,
+            "target": target,
+            **options.__dict__,
+            **env_vars,
+        }
+        metadata["triton_version"] = __version__
+        # run compilation pipeline  and populate metadata
+        stages = dict()
+        backend.add_stages(stages, options, src.language)
+        first_stage = list(stages.keys()).index(src.ext)
+        # when the source is an IR file, don't apply the passes related to this stage. This makes it easier to write IR level tests.
+        if ir_source:
+            first_stage += 1
 
-    codegen_fns = backend.get_codegen_implementation(options)
-    module_map = backend.get_module_map()
-    try:
-        module = src.make_ir(target, options, codegen_fns, module_map, context)
-    except Exception as e:
-        filter_traceback(e)
-        raise
+        # For IRSource, we have already grabbed the context + called both
+        # ir.load_dialects and backend.load_dialects.
+        if not isinstance(src, IRSource):
+            context = ir.context()
+            ir.load_dialects(context)
+            backend.load_dialects(context)
 
-    if ir_source:
-        ir_filename = f"{file_name}.{src.ext}"
-        metadata_group[ir_filename] = fn_cache_manager.put(module, ir_filename)
-    else:
-        ir_filename = f"{file_name}.source"
-        metadata_group[ir_filename] = fn_cache_manager.put(module, ir_filename)
+        codegen_fns = backend.get_codegen_implementation(options)
+        module_map = backend.get_module_map()
+        try:
+            module = src.make_ir(target, options, codegen_fns, module_map, context)
+        except Exception as e:
+            filter_traceback(e)
+            raise
 
-    use_ir_loc = knobs.compilation.use_ir_loc
-    if ir_source and use_ir_loc:
-        module.create_location_snapshot(src.path)
-        print(f"Creating new locations for {src.path}")
+        if ir_source:
+            ir_filename = f"{file_name}.{src.ext}"
+            metadata_group[ir_filename] = stage_cache_manager.put(module, ir_filename)
+        else:
+            ir_filename = f"{file_name}.source"
+            metadata_group[ir_filename] = stage_cache_manager.put(module, ir_filename)
 
-    if compilation_listener:
-        timer.finished_ir_initialization()
-    for ext, compile_ir in list(stages.items())[first_stage:]:
-        next_module = compile_ir(module, metadata)
-        ir_filename = f"{file_name}.{ext}"
-        if fn_override_manager is None:
-            # Users can override kernels at scale by setting `ir_override` in autotune config
-            # without TRITON_KERNEL_OVERRIDE
-            if (ir_override := metadata.get("ir_override", None)) and ir_override.endswith(f".{ext}"):
-                next_module = parse(ir_override, ext, context)
-        elif full_name := fn_override_manager.get_file(ir_filename):
-            print(f"\nOverriding kernel with file {full_name}")
-            next_module = parse(full_name, ext, context)
-        # If TRITON_STORE_BINARY_ONLY is 1, only store cubin/hsaco/json
-        if (not store_only_binary) or (ext in ("cubin", "hsaco", "json")):
-            metadata_group[ir_filename] = fn_cache_manager.put(next_module, ir_filename)
-        if fn_dump_manager is not None:
-            fn_dump_manager.put(next_module, ir_filename)
-            if ext == "cubin":
-                sass = get_sass(next_module)
-                fn_dump_manager.put(sass, file_name + ".sass")
-        # use an env variable to parse ir from file
-        if use_ir_loc == ext:
-            ir_full_name = fn_cache_manager.get_file(ir_filename)
-            next_module.create_location_snapshot(ir_full_name)
-            print(f"Creating new locations for {ir_full_name}")
-        module = next_module
+        use_ir_loc = knobs.compilation.use_ir_loc
+        if ir_source and use_ir_loc:
+            module.create_location_snapshot(src.path)
+            print(f"Creating new locations for {src.path}")
+
         if compilation_listener:
-            timer.stage_finished(ext)
-    # write-back metadata
-    metadata_group[metadata_filename] = fn_cache_manager.put(json.dumps(metadata, default=vars), metadata_filename,
-                                                             binary=False)
-    fn_cache_manager.put_group(metadata_filename, metadata_group)
+            timer.finished_ir_initialization()
+        for ext, compile_ir in list(stages.items())[first_stage:]:
+            try:
+                next_module = compile_ir(module, metadata)
+            except Exception as e:
+                if (ext == "ttadapter"):
+                    stage_name = "ConvertTritonIRToLinalgIR"
+                elif (ext == "npubin"):
+                    stage_name = "ConvertLinalgIRToBinary"
+                else:
+                    stage_name = "MLIRCompile"
+                if hasattr(e, 'stderr') and e.stderr:
+                    error_detail = e.stderr.decode('utf-8') if isinstance(e.stderr, bytes) else e.stderr
+                else:
+                    error_detail = str(e)
+                from ..runtime.cache import FileCacheManager
+                if isinstance(fn_cache_manager, FileCacheManager):
+                    error_detail += f"\n\n[INFO]: The compiled kernel cache is in {fn_cache_manager.cache_dir}\n\n"
+                else:
+                    error_detail += f"\n\n[INFO]: The compiled kernel cache is {file_name}.{ext}\n\n"
+                raise MLIRCompilationError(stage_name, error_detail) from e
+            ir_filename = f"{file_name}.{ext}"
+            if fn_override_manager is None:
+                # Users can override kernels at scale by setting `ir_override` in autotune config
+                # without TRITON_KERNEL_OVERRIDE
+                if (ir_override := metadata.get("ir_override", None)) and ir_override.endswith(f".{ext}"):
+                    next_module = parse(ir_override, ext, context)
+            elif full_name := fn_override_manager.get_file(ir_filename):
+                print(f"\nOverriding kernel with file {full_name}")
+                next_module = parse(full_name, ext, context)
+            # If TRITON_STORE_BINARY_ONLY is 1, only store the final binary.
+            if (not store_only_binary) or (ext in (backend.binary_ext, "json")):
+                metadata_group[ir_filename] = stage_cache_manager.put(next_module, ir_filename)
+            if fn_dump_manager is not None:
+                fn_dump_manager.put(next_module, ir_filename)
+                if ext == "cubin":
+                    sass = get_sass(next_module)
+                    fn_dump_manager.put(sass, file_name + ".sass")
+            # use an env variable to parse ir from file
+            if use_ir_loc == ext:
+                ir_full_name = stage_cache_manager.get_file(ir_filename)
+                next_module.create_location_snapshot(ir_full_name)
+                print(f"Creating new locations for {ir_full_name}")
+            module = next_module
+            if compilation_listener:
+                timer.stage_finished(ext)
+        # write-back metadata
+        metadata_group[metadata_filename] = stage_cache_manager.put(json.dumps(metadata, default=vars), metadata_filename,
+                                                                 binary=False)
+        commit = getattr(stage_cache_manager, "commit", None)
+        if commit is None:
+            fn_cache_manager.put_group(metadata_filename, metadata_group)
+            result = None
+        else:
+            result = commit(src, metadata_group, hash)
+            metadata_group = result.metadata_group
 
-    # notify any listener
-    if compilation_listener:
-        compilation_listener(src=src, metadata=metadata, metadata_group=metadata_group, times=timer.end(),
-                             cache_hit=False)
-    # return handle to compiled kernel
-    return CompiledKernel(src, metadata_group, hash)
+        # notify any listener
+        if compilation_listener:
+            _notify_compilation_listener(compilation_listener, src=src, metadata=metadata, metadata_group=metadata_group,
+                                         times=timer.end(), cache_hit=False)
+        # return handle to compiled kernel
+        return result if result is not None else CompiledKernel(src, metadata_group, hash)
 
 
 def make_backend(target: GPUTarget) -> BaseBackend:
@@ -402,7 +478,9 @@ def _raise_error(err, *args, **kwargs):
 
 
 class CompiledKernel:
-
+    # Only the per-instance RLock below is lazily created on first use;
+    # device loading happens in _init_handles_impl(), which is serialized.
+    _initialization_lock_guard = threading.Lock()
     def __init__(self, src, metadata_group, hash):
         from collections import namedtuple
         metadata_path = next((Path(p) for c, p in metadata_group.items() if c.endswith(".json")))
@@ -432,8 +510,33 @@ class CompiledKernel:
         self.module = None
         self.function = None
         self._run = None
+        self._initialization_complete = False
+        self._initialization_lock = None
+        self._initialization_started = False
+        self._load_hook_started = False
 
     def _init_handles(self):
+        if self._initialization_lock is None:
+            with self._initialization_lock_guard:
+                self._initialization_lock = threading.RLock()
+        with self._initialization_lock:
+            if self._initialization_complete:
+                return
+            if self._initialization_started:
+                # A failed or reentrant initialization cannot be treated as a
+                # usable module, nor can its callbacks safely be replayed.
+                raise RuntimeError("Kernel initialization did not complete; cannot retry or launch this kernel")
+            self._initialization_started = True
+            return self._init_handles_impl()
+
+    def _call_load_hook(self, hook):
+        if hook is not None:
+            # Only the exact empty built-in chain is known to have no effects;
+            # subclasses may override __call__ even when calls is empty.
+            self._load_hook_started |= type(hook) is not knobs.HookChain or bool(hook.calls)
+            hook(self.module, self.function, self.name, self.metadata_group, self.hash)
+
+    def _init_handles_impl(self):
         if self.module is not None:
             return
 
@@ -459,20 +562,19 @@ class CompiledKernel:
             max_tmem_size = 512  # tmem size in number of columns
             if self.metadata.tmem_size > max_tmem_size:
                 raise_(OutOfResources(self.metadata.tmem_size, max_tmem_size, "tensor memory"))
-        if knobs.runtime.kernel_load_start_hook is not None:
-            knobs.runtime.kernel_load_start_hook(self.module, self.function, self.name, self.metadata_group, self.hash)
+        self._call_load_hook(knobs.runtime.kernel_load_start_hook)
         # TODO: n_regs, n_spills should be metadata generated when calling `ptxas`
         self.module, self.function, self.n_regs, self.n_spills, self.n_max_threads = driver.active.utils.load_binary(
-            self.name, self.kernel, self.metadata.shared, device)
+            self.metadata.kernel_name, self.kernel, self.metadata.shared, device, self.metadata.mix_mode)
         warp_size = driver.active.get_current_target().warp_size
         if self.metadata.num_warps * warp_size > self.n_max_threads:
             raise_(OutOfResources(self.metadata.num_warps * warp_size, self.n_max_threads, "threads"))
-        if knobs.runtime.kernel_load_end_hook is not None:
-            knobs.runtime.kernel_load_end_hook(self.module, self.function, self.name, self.metadata_group, self.hash)
+        self._call_load_hook(knobs.runtime.kernel_load_end_hook)
+        self._initialization_complete = True
 
     @property
     def run(self):
-        if self._run is None:
+        if not self._initialization_complete:
             self._init_handles()
         return self._run
 

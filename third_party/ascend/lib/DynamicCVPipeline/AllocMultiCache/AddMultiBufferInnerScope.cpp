@@ -1279,10 +1279,10 @@ static int addInnerMultiBuffer(MainLoop mainLoop, OpBuilder &builder,
 
   // Phase 2 may surface i1 tensor deps that the clone introduced (e.g. a
   // cloned scalar chain reaching a producer-side i1 tensor). Abort here too.
-  if (i1Found) {
-    LDBG("i1 tensor dep found in Phase 2, falling back");
-    return -1;
-  }
+  // if (i1Found) {
+  //   LDBG("i1 tensor dep found in Phase 2, falling back");
+  //   return -1;
+  // }
 
   if (blocks.empty())
     return -1;
@@ -1404,11 +1404,11 @@ void AddMultiBufferInnerScopePass::runOnOperation() {
       bool memrefFound = false;
       int ret = addInnerMultiBuffer(mainLoop, builder, scope, groupId, i1Found,
                                     memrefFound);
-      if (i1Found) {
-        LDBG("i1 tensor dep found, setting fallback attribute");
-        CVPipeline::setFallbackAttr(module, CVPipeline::ERRCODE_IGNORED);
-        return WalkResult::interrupt();
-      }
+      // if (i1Found) {
+      //   LDBG("i1 tensor dep found, setting fallback attribute");
+      //   CVPipeline::setFallbackAttr(module, CVPipeline::ERRCODE_IGNORED);
+      //   return WalkResult::interrupt();
+      // }
       if (memrefFound) {
         LDBG("memref dep found, setting fallback attribute to IGNORED");
         CVPipeline::setFallbackAttr(module, CVPipeline::ERRCODE_IGNORED);

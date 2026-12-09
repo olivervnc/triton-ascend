@@ -82,26 +82,27 @@ static std::optional<int64_t> getErrorCode(ModuleOp moduleOp) {
 /// that same point; computeBlockOnly wins when both are set.
 static inline void addPasses(OpPassManager &pm, bool outerMainLoop,
                              bool computeBlockOnly, bool afterComputeBlock) {
-  pm.addPass(createPreCheckAvailablePass());
-  pm.addPass(createStandardizeOpPass());
-  if (outerMainLoop) {
-    pm.addPass(createNormalizeOuterLoopPass(/*discoverMainLoop=*/true));
-  }
-  pm.addPass(createPlanComputeBlockPass());
-  pm.addPass(createComputeBlockOptPass());
-  if (computeBlockOnly) {
-    return;
+  if (computeBlockOnly || !afterComputeBlock) {
+    pm.addPass(createPreCheckAvailablePass());
+    pm.addPass(createStandardizeOpPass());
+    if (outerMainLoop) {
+      pm.addPass(createNormalizeOuterLoopPass(/*discoverMainLoop=*/true));
+    }
+    pm.addPass(createPlanComputeBlockPass());
+    pm.addPass(createComputeBlockOptPass());
   }
   if (afterComputeBlock) {
     pm.addPass(createReorderOpsByBlockIdPass());
   }
-  pm.addPass(createSplitDataflowPass());
-  pm.addPass(createAnalyzeDataFlowPass());
-  pm.addPass(createProtectTcbReusePass());
-  pm.addPass(createAllocMultiCachePass());
-  pm.addPass(createAddControlFlowConditionPass());
-  pm.addPass(createSeparateMemoryFromComputePass());
-  pm.addPass(createRemoveSsbufAttrPass());
+  if (afterComputeBlock || !computeBlockOnly) {
+    pm.addPass(createSplitDataflowPass());
+    pm.addPass(createAnalyzeDataFlowPass());
+    pm.addPass(createProtectTcbReusePass());
+    pm.addPass(createAllocMultiCachePass());
+    pm.addPass(createAddControlFlowConditionPass());
+    pm.addPass(createSeparateMemoryFromComputePass());
+    pm.addPass(createRemoveSsbufAttrPass());
+  }
 }
 
 // must collect all sub-passes since they now are not added to pipeline
@@ -112,8 +113,8 @@ void AddDynamicCVPipelinePass::getDependentDialects(
   // StandardizeOp registers the dialects needed by NormalizeOuterLoop.
   // The registry must cover the superset, so ignore the stopping option and
   // keep the optional reorder that afterComputeBlock would add.
-  addPasses(tempPM, /*outerMainLoop=*/false, /*computeBlockOnly=*/false,
-            /*afterComputeBlock=*/true);
+  addPasses(tempPM, /*outerMainLoop=*/true, /*computeBlockOnly=*/false,
+            /*afterComputeBlock=*/false);
   tempPM.getDependentDialects(registry);
 }
 

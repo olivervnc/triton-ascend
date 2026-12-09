@@ -304,12 +304,12 @@ static void collectDepValue(Value operand, Block *body, Operation *currentOp,
   // condition operand of an arith.select inside the same block) are
   // filtered out by the same-block check above and never enter the
   // multi-buffer pipeline, so they do not need the fallback.
-  if (auto shapedType = dyn_cast<ShapedType>(operand.getType())) {
-    if (shapedType.getElementType().isInteger(1)) {
-      i1Found = true;
-      return;
-    }
-  }
+  // if (auto shapedType = dyn_cast<ShapedType>(operand.getType())) {
+  //   if (shapedType.getElementType().isInteger(1)) {
+  //     i1Found = true;
+  //     return;
+  //   }
+  // }
 
   if (!llvm::is_contained(depValueMap[groupKey], operand))
     depValueMap[groupKey].push_back(operand);
