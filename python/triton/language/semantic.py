@@ -66,6 +66,8 @@ class TritonSemantic(Generic[TensorTy]):
 
     def computation_type_impl(self, a_ty: tl.dtype, a_is_scalar: bool, b_ty: tl.dtype, b_is_scalar: bool,
                               div_or_mod: bool) -> tl.dtype:
+        if a_ty.is_hif8() or b_ty.is_hif8():
+            return tl.float64 if a_ty.is_fp64() or b_ty.is_fp64() else tl.float32
         # 0) For scalars we follow semantics similar to PyTorch, namely:
         # - If the scalar is of a lower or equal kind (bool < uint < int < fp),
         #   it doesn't participate in the promotion
@@ -210,16 +212,24 @@ class TritonSemantic(Generic[TensorTy]):
         rhs_sca_ty = rhs.type.scalar
         assert lhs_sca_ty == rhs_sca_ty
         assert lhs_sca_ty.is_int()
-        lhs = self.cast(lhs, tl.int64)
-        rhs = self.cast(rhs, tl.int64)
-        ret = binary_op(lhs, rhs, False)
-        max_value = lhs_sca_ty.get_int_max_value()
-        max_value = self.scalar_constant(max_value, tl.int64)
-        min_value = lhs_sca_ty.get_int_min_value()
-        min_value = self.scalar_constant(min_value, tl.int64)
-        cond = self.and_(self.less_equal(ret, max_value), self.greater_equal(ret, min_value))
-        msg = f"int{lhs_sca_ty.int_bitwidth} overflow detected for operation {binary_op.__name__}"
-        self.device_assert(cond, msg, None)
+        get_check_loc = getattr(self.builder, "codegen_fns", {}).get("get_overflow_check_loc")
+        loc = self.builder.get_loc() if get_check_loc is not None else None
+        if loc is not None:
+            self.builder.set_loc(get_check_loc(loc))
+        try:
+            lhs = self.cast(lhs, tl.int64)
+            rhs = self.cast(rhs, tl.int64)
+            ret = binary_op(lhs, rhs, False)
+            max_value = lhs_sca_ty.get_int_max_value()
+            max_value = self.scalar_constant(max_value, tl.int64)
+            min_value = lhs_sca_ty.get_int_min_value()
+            min_value = self.scalar_constant(min_value, tl.int64)
+            cond = self.and_(self.less_equal(ret, max_value), self.greater_equal(ret, min_value))
+            msg = f"int{lhs_sca_ty.int_bitwidth} overflow detected for operation {binary_op.__name__}"
+            self.device_assert(cond, msg, None, auto_overflow=True)
+        finally:
+            if loc is not None:
+                self.builder.set_loc(loc)
 
     def add(self, input: TensorTy | numbers.Number, other: TensorTy | numbers.Number,
             sanitize_overflow: bool) -> TensorTy:
@@ -344,6 +354,9 @@ class TritonSemantic(Generic[TensorTy]):
                 raise TypeError("Cannot mod " + scalar_ty.__repr__() + " by " + other_scalar_ty.__repr__() + " "
                                 "because they have different signedness;"
                                 "this is unlikely to result in a useful answer. Cast them to the same signedness.")
+            if hasattr(input, 'was_bool_to_int8'):
+                false_val = self.builder.get_int1(False)
+                return self.tensor(false_val, tl.int1)
             if scalar_ty.is_int_signed():
                 return self.tensor(self.builder.create_srem(input.handle, other.handle), input.type)
             else:
@@ -417,8 +430,18 @@ class TritonSemantic(Generic[TensorTy]):
         return input, other
 
     def and_(self, input: TensorTy, other: TensorTy) -> TensorTy:
+        # Track boolean provenance without changing byte-valued data operations.
+        bool_mask = all(isinstance(value, bool) or
+                        (isinstance(value, self.tensor) and
+                         (value.dtype.is_bool() or
+                          (value.dtype.is_int8() and (getattr(value, 'was_bool_to_int8', False) or
+                                                     getattr(value, '_bool_mask', False)))))
+                        for value in (input, other))
         input, other = self.bitwise_op_type_checking_impl(input, other)
-        return self.tensor(self.builder.create_and(input.handle, other.handle), input.type)
+        ret = self.tensor(self.builder.create_and(input.handle, other.handle), input.type)
+        if bool_mask and ret.dtype.is_int8():
+            ret._bool_mask = True
+        return ret
 
     def or_(self, input: TensorTy, other: TensorTy) -> TensorTy:
         input, other = self.bitwise_op_type_checking_impl(input, other)
@@ -429,22 +452,61 @@ class TritonSemantic(Generic[TensorTy]):
         return self.tensor(self.builder.create_xor(input.handle, other.handle), input.type)
 
     def logical_and(self, input: TensorTy, other: TensorTy) -> TensorTy:
+        dst_sca_ty = tl.dtype("int1")
+        dst_bits = dst_sca_ty.primitive_bitwidth
+        if hasattr(input, 'was_bool_to_int8'):
+            assert input.type.scalar.is_int8(), "input wat bool to int8. However, input.type is not int8."
+            input = self.cast(input, tl.int1)
         if not input.type.is_int1():
-            input = self.bitcast(input, tl.int1)
+            src_sca_ty = input.type.scalar
+            src_bits = src_sca_ty.primitive_bitwidth
+            if src_bits == dst_bits or src_sca_ty.is_ptr() or dst_sca_ty.is_ptr():
+                input = self.bitcast(input, tl.int1)
+            else:
+                input = self.not_equal(input, 0)
+        if hasattr(other, 'was_bool_to_int8'):
+            assert other.type.scalar.is_int8(), "Other input wat bool to int8. However, other input.type is not int8."
+            other = self.cast(other, tl.int1)
         if not other.type.is_int1():
-            other = self.bitcast(other, tl.int1)
+            src_sca_ty = other.type.scalar
+            src_bits = src_sca_ty.primitive_bitwidth
+            if src_bits == dst_bits or src_sca_ty.is_ptr() or dst_sca_ty.is_ptr():
+                other = self.bitcast(other, tl.int1)
+            else:
+                other = self.not_equal(other, 0)
         return self.and_(input, other)
 
     def logical_or(self, input: TensorTy, other: TensorTy) -> TensorTy:
+        dst_sca_ty = tl.dtype("int1")
+        dst_bits = dst_sca_ty.primitive_bitwidth
+        if hasattr(input, 'was_bool_to_int8'):
+            assert input.type.scalar.is_int8(), "input wat bool to int8. However, input.type is not int8."
+            input = self.cast(input, tl.int1)
         if not input.type.is_int1():
-            input = self.bitcast(input, tl.int1)
+            src_sca_ty = input.type.scalar
+            src_bits = src_sca_ty.primitive_bitwidth
+            if src_bits == dst_bits or src_sca_ty.is_ptr() or dst_sca_ty.is_ptr():
+                input = self.bitcast(input, tl.int1)
+            else:
+                input = self.not_equal(input, 0)
+        if hasattr(other, 'was_bool_to_int8'):
+            assert other.type.scalar.is_int8(), "Other wat bool to int8. However, other.type is not int8."
+            other = self.cast(other, tl.int1)
         if not other.type.is_int1():
-            other = self.bitcast(other, tl.int1)
+            src_sca_ty = other.type.scalar
+            src_bits = src_sca_ty.primitive_bitwidth
+            if src_bits == dst_bits or src_sca_ty.is_ptr() or dst_sca_ty.is_ptr():
+                other = self.bitcast(other, tl.int1)
+            else:
+                other = self.not_equal(other, 0)
         return self.or_(input, other)
 
     def not_(self, input: TensorTy):
-        if not input.type.is_int1():
-            input = self.bitcast(input, tl.int1)
+        if hasattr(input, 'was_bool_to_int8'):
+            assert input.type.scalar.is_int8(), "input wat bool to int8. However, input.type is not int8."
+            input = self.cast(input, tl.int1)
+        if input.type.scalar.is_floating():
+            raise TypeError(f"unexpected type {input.type.scalar}")
         return self.invert(input)
 
     def lshr(self, input: TensorTy, other: TensorTy) -> TensorTy:
@@ -468,14 +530,22 @@ class TritonSemantic(Generic[TensorTy]):
 
     def minus(self, input: TensorTy) -> TensorTy:
         input_sca_ty = input.type.scalar
+        if hasattr(input, 'was_bool_to_int8'):
+            if input.type.scalar.is_int8():
+                raise TypeError("unexpected type bool")
         if input_sca_ty.is_ptr():
             raise ValueError("wrong type argument to unary minus (" + input_sca_ty.__repr__() + ")")
         _0 = self.tensor(self.builder.get_null_value(input_sca_ty.to_ir(self.builder)), input_sca_ty)
         return self.sub(_0, input, True)
 
     def invert(self, input: TensorTy) -> TensorTy:
+        if hasattr(input, 'was_bool_to_int8'):
+            assert input.type.scalar.is_int8(), "input wat bool to int8. However, input.type is not int8."
+            input = self.cast(input, tl.int1)
         input_sca_ty = input.type.scalar
-        if input_sca_ty.is_ptr() or input_sca_ty.is_floating():
+        if input_sca_ty.is_floating():
+            raise TypeError(f"unexpected type {input_sca_ty}")
+        if input_sca_ty.is_ptr():
             raise ValueError("wrong type argument to unary invert (" + input_sca_ty.__repr__() + ")")
         _1 = self.tensor(self.builder.get_all_ones_value(input_sca_ty.to_ir(self.builder)), input_sca_ty)
         return self.xor_(input, _1)
@@ -579,8 +649,6 @@ class TritonSemantic(Generic[TensorTy]):
         if end <= start:
             raise ValueError("arange's end argument must be greater than the start argument")
         range = end - start
-        if (range & (range - 1)) != 0:
-            raise ValueError("arange's range must be a power of 2")
         shape = [range]
         if ret_ty is None:
             ret_ty = tl.block_type(tl.int32, shape)
@@ -606,6 +674,11 @@ class TritonSemantic(Generic[TensorTy]):
         return self.scalar_constant(value, dtype)
 
     def full(self, shape: List[int], value, dtype: tl.dtype) -> TensorTy:
+        if (dtype is not None and dtype.is_hif8() and shape
+                and (not isinstance(value, tl.tensor) or not value.dtype.is_hif8())):
+            # HiFloat8 constants need target conversion, not an IEEE FloatAttr.
+            # Broadcast in FP32 first so conversion remains a tensor operation.
+            return self.cast(self.full(shape, value, tl.float32), dtype)
         return self.splat(self.make_scalar(value, dtype), shape)
 
 # ===----------------------------------------------------------------------===//
@@ -795,6 +868,26 @@ class TritonSemantic(Generic[TensorTy]):
         src_ty = input.type
         src_sca_ty = src_ty.scalar
         dst_sca_ty = dst_ty.scalar
+        if src_sca_ty.is_hif8() or dst_sca_ty.is_hif8():
+            if src_sca_ty == dst_sca_ty:
+                return input
+            if src_ty.is_block():
+                dst_ty = src_ty.with_element_ty(dst_sca_ty)
+            if dst_sca_ty.is_hif8():
+                if not src_sca_ty.is_fp32():
+                    return self.cast(self.cast(input, tl.float32), dst_ty, fp_downcast_rounding)
+                modes = {None: ir.ROUNDING_MODE.RTA, "rta": ir.ROUNDING_MODE.RTA,
+                         "hybrid": ir.ROUNDING_MODE.HYBRID}
+                if fp_downcast_rounding not in modes:
+                    raise ValueError("HiFloat8 conversion supports rta or hybrid rounding")
+                rounding = modes[fp_downcast_rounding]
+            else:
+                if fp_downcast_rounding is not None:
+                    raise ValueError("Rounding is only selectable when converting to HiFloat8")
+                if not dst_sca_ty.is_fp32():
+                    return self.cast(self.cast(input, tl.float32), dst_ty)
+                rounding = None
+            return self.tensor(self.builder.create_fp_to_fp(input.handle, dst_ty.to_ir(self.builder), rounding), dst_ty)
         if src_sca_ty == dst_sca_ty:
             return input
         if src_ty.is_block():
@@ -1009,6 +1102,8 @@ class TritonSemantic(Generic[TensorTy]):
         # Check `boundary_check` argument
         boundary_check = self._canonicalize_boundary_check(boundary_check, dst_ty.get_block_shapes())
 
+        if boundary_check and padding is None:
+            padding = ir.PADDING_OPTION.PAD_ZERO
         # Build IR
         return self.tensor(
             self.builder.create_tensor_pointer_load(ptr.handle, boundary_check, padding, cache, eviction, is_volatile),
@@ -1026,13 +1121,21 @@ class TritonSemantic(Generic[TensorTy]):
             raise ValueError("`padding_option` or `boundary_check` argument is not supported for loading a tensor of"
                              "pointers or loading a scalar. Because the compiler does not know the boundary; please "
                              "use block pointers (defined by `make_block_ptr`) instead")
-
+        if mask is not None and other is None:
+            # Get element type to determine default padding value
+            elt_ty = ptr.type.scalar.element_ty
+            # Use 0.0 for floating point types, 0 for integer types
+            default_value = 0.0 if elt_ty.is_floating() else 0
+            other = self.to_tensor(default_value)
         # For a pointer of scalar, check the type of `mask` and `other`
         if not ptr.type.is_block():
             if mask and mask.type.is_block():
                 raise ValueError("Mask argument cannot be block type if pointer argument is not a block")
             if other and other.type.is_block():
                 raise ValueError("Other argument cannot be block type if pointer argument is not a block")
+
+        if mask is not None and mask.dtype.is_int8() and getattr(mask, '_bool_mask', False):
+            mask = self.cast(mask, tl.int1)
 
         # Make `mask` and `other` into the same shape as `ptr`
         if ptr.type.is_block():
@@ -1065,13 +1168,19 @@ class TritonSemantic(Generic[TensorTy]):
 
         # Build IR
         if mask is None:
-            ret = self.tensor(self.builder.create_load(ptr.handle, cache, eviction, is_volatile), dst_ty)
+            load_handle = self.builder.create_load(ptr.handle, cache, eviction, is_volatile)
         else:
-            ret = self.tensor(
-                self.builder.create_masked_load(ptr.handle, mask.handle, other.handle if other else None, cache,
-                                                eviction, is_volatile), dst_ty)
+            load_handle = self.builder.create_masked_load(ptr.handle, mask.handle, other.handle if other else None,
+                                                          cache, eviction, is_volatile)
+
         if is_bool:
-            ret = self.cast(ret, tl.int1)
+            load_handle.set_attr("was_bool_to_int8", self.builder.get_bool_attr(True))
+
+        ret = self.tensor(load_handle, dst_ty)
+        # Do not cast back to int1 when is_bool=true. We directly use the int8 tensor given by tl.load
+        if is_bool:
+            ret.was_bool_to_int8 = True
+
         return ret
 
     def load(self, ptr: TensorTy, mask: Optional[TensorTy], other: Optional[TensorTy], boundary_check: Tuple,
@@ -1481,7 +1590,10 @@ class TritonSemantic(Generic[TensorTy]):
             max_num_imprecise_acc: int, out_dtype: tl.dtype) -> TensorTy:
         assert lhs.type.is_block() and rhs.type.is_block()
 
-        if lhs.dtype.is_fp8() and rhs.dtype.is_fp8():
+        if lhs.dtype.is_hif8() or rhs.dtype.is_hif8():
+            if not (lhs.dtype.is_hif8() and rhs.dtype.is_hif8() and out_dtype.is_fp32()):
+                raise ValueError("HiFloat8 dot requires two HiFloat8 inputs and float32 accumulation")
+        elif lhs.dtype.is_fp8() and rhs.dtype.is_fp8():
             # All combinations of supported fp8 x fp8 are permitted
             pass
         else:
@@ -1837,12 +1949,17 @@ class TritonSemantic(Generic[TensorTy]):
         is_signed = [arg.dtype.is_int_signed() for arg in args]
         return self.tensor(self.builder.create_print(prefix, hex, new_args, is_signed), tl.void)
 
-    def device_assert(self, cond: TensorTy, msg: str, mask: Optional[TensorTy]) -> TensorTy:
+    def device_assert(self, cond: TensorTy, msg: str, mask: Optional[TensorTy],
+                      auto_overflow: bool = False) -> TensorTy:
         if not self.builder.options.debug:
             return
         if mask is not None:
             cond = self.or_(cond, self.not_(mask))
-        return self.tensor(self.builder.create_assert(cond.handle, msg), tl.void)
+        if auto_overflow:
+            self.builder.create_auto_overflow_assert(cond.handle, msg)
+        else:
+            self.builder.create_assert(cond.handle, msg)
+        return self.tensor(None, tl.void)
 
     def assume(self, cond) -> TensorTy:
         return self.tensor(self.builder.create_assume(cond.handle), tl.void)

@@ -50,8 +50,9 @@ def validate_block_shape(shape: List[int]):
     for i, d in enumerate(shape):
         if not isinstance(d, int):
             raise TypeError(f"Shape element {i} must have type `constexpr[int]`, got `constexpr[{type(d)}]")
-        if not is_power_of_two(d):
-            raise ValueError(f"Shape element {i} must be a power of 2")
+        # FIXME:patched triton community
+        # if not is_power_of_two(d):
+        #     raise ValueError(f"Shape element {i} must be a power of 2")
         numel *= d
 
     if numel > TRITON_MAX_TENSOR_NUMEL:
@@ -66,6 +67,8 @@ type_canonicalisation_dict = {
     "uint1": "u1",
     "i1": "u1",
     # floating-point dtypes:
+    "hifloat8": "hif8",
+    "hif8": "hif8",
     "float8e4nv": "fp8e4nv",
     "float8e5": "fp8e5",
     "float8e4b15": "fp8e4b15",
@@ -118,6 +121,7 @@ BITWIDTH_DICT: Dict[str, int] = {
        for n in (16, 32, 64)},
     **{f"fp8{suffix}": 8
        for suffix in ("e4nv", "e4b15", "e4b8", "e5", "e5b16")},
+    "hif8": 8,
     "bf16": 16,
     "void": 0,
 }
