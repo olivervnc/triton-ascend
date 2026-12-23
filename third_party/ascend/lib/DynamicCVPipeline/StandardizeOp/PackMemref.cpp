@@ -136,6 +136,7 @@ static bool needsLegacyLoadPipeline(ModuleOp module) {
       "_gka_bwd_state_kernel",
       "_gka_bwd_inter_kernel",
       "chunk_kda_bwd_kernel_wy_dqkg",
+      "chunk_kda_bwd_kernel_wy_dw_part_npu",
       "chunk_precond_kda_bwd_kernel_intra",
       "chunk_precond_kda_bwd_kernel_wy_dqkg"};
   return llvm::any_of(module.getOps<func::FuncOp>(), [&](func::FuncOp func) {
