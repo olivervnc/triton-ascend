@@ -34,6 +34,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/WalkResult.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -90,13 +91,9 @@ static bool isValidI1Producer(Operation *op) {
 }
 
 static bool isPureAndRegionless(Operation *op) {
-  if (auto iface = dyn_cast<MemoryEffectOpInterface>(op)) {
-    SmallVector<MemoryEffects::EffectInstance> effects;
-    iface.getEffects(effects);
-    if (!effects.empty())
-      return false;
-  }
-  return true;
+  if (op->getNumRegions() != 0)
+    return false;
+  return mlir::isMemoryEffectFree(op);
 }
 
 } // namespace

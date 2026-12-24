@@ -3,34 +3,32 @@
 // ============================================================================
 // SinkI1ProducersIntoUsersPass: sink i1-producing ops next to their i1 uses.
 //
-// Covers two fixes from commit 52b239ea:
-//   1. Removal of HasRecursiveMemoryEffects early-reject in isPureAndRegionless.
-//      Ops that carry the RecursiveMemoryEffects trait (e.g. scope.scope) are
-//      now evaluated via MemoryEffectOpInterface.getEffects() instead of being
-//      blanket-rejected. If the region body is pure, the op is treated as a
-//      valid i1 producer and sunk like any other.
+// Covers:
+//   1. Valid i1 producers must be regionless and memory-effect-free
+//      (op->getNumRegions() == 0 && mlir::isMemoryEffectFree(op)).
+//      Region-bearing ops such as scope.scope are rejected even when their
+//      body is pure, and ops without MemoryEffectOpInterface are not treated
+//      as pure.
 //   2. Missing seenBlockIds.insert(consumerBlockId) after moving the producer
-//      to the first consumer's block. Without this insert, the subsequent
-//      consumer loop would re-clone the producer in the same block, producing
-//      a duplicate. With the fix, the already-moved producer is reused.
+//      to the first consumer's block. Without it, the subsequent consumer loop
+//      would re-clone the producer in the same block, producing a duplicate.
+//   3. Regionless producers are still sunk and cloned per consumer block.
 //
 // Covered scenarios:
-//   1. @sink_scope_i1_producer          – Fix 1: scope.scope (RecursiveMemory-
-//                                          Effects) with pure body is sunk.
-//   2. @sink_i1_same_block_no_clone     – Fix 2: two consumers in the same
-//                                          block → one move, zero clones.
-//   3. @sink_scope_i1_same_block_no_clone – Fix 1 + Fix 2 combined.
-//   4. @sink_i1_diff_block_clones       – Regression: consumers in different
-//                                          blocks still get separate clones.
+//   1. @sink_scope_i1_producer          – region-bearing op stays in place.
+//   2. @sink_i1_same_block_no_clone     – two consumers in one block → one move,
+//                                          zero clones.
+//   3. @sink_scope_i1_same_block_no_clone – region-bearing op stays in place
+//                                          with same-block consumers.
+//   4. @sink_i1_diff_block_clones       – consumers in different blocks still
+//                                          get separate clones.
 // ============================================================================
 
 module {
-  // ---- Fix 1: scope.scope with RecursiveMemoryEffects is sunk ------------
-  // scope.scope has the RecursiveMemoryEffects trait. Before the fix the
-  // HasRecursiveMemoryEffects guard in isPureAndRegionless rejected it
-  // outright. After the fix getEffects() is called; since the body only
-  // contains a pure arith.cmpi, effects are empty and the op is sunk from
-  // block 110 to block 120 (the consumer's block).
+  // ---- Fix 1: region-bearing scope.scope is not sunk ----------------------
+  // scope.scope has a region, so isPureAndRegionless rejects it even though
+  // its body only contains a pure arith.cmpi. It stays in block 110 and the
+  // consumer in block 120 uses it directly.
   // CHECK-LABEL: func.func @sink_scope_i1_producer
   func.func @sink_scope_i1_producer(%arg0: tensor<8xi32>, %arg1: tensor<8xi32>, %arg2: tensor<8xi1>) -> tensor<8xi1> {
     // CHECK: %[[SCOPE:.*]] = scope.scope : () -> tensor<8xi1> {
@@ -39,7 +37,7 @@ module {
       %cmp = arith.cmpi slt, %arg0, %arg1 : tensor<8xi32>
       // CHECK: scope.return %{{.*}} : tensor<8xi1>
       scope.return %cmp : tensor<8xi1>
-    // CHECK: } {ssbuffer.block_id = 120
+    // CHECK: } {ssbuffer.block_id = 110
     } {ssbuffer.block_id = 110 : i32, ssbuffer.core_type = "VECTOR"}
     // CHECK: arith.andi %[[SCOPE]], %{{.*}} {ssbuffer.block_id = 120
     %result = arith.andi %mask, %arg2 {ssbuffer.block_id = 120 : i32, ssbuffer.core_type = "VECTOR"} : tensor<8xi1>
@@ -63,23 +61,21 @@ module {
     return %c1, %c2 : tensor<8xi1>, tensor<8xi1>
   }
 
-  // ---- Fix 1 + Fix 2 combined: scope.scope with two same-block consumers --
-  // The scope.scope producer (RecursiveMemoryEffects) is sunk to block 320
-  // (Fix 1) and, because both consumers share block 320, no duplicate clone
-  // is created (Fix 2).
+  // ---- Region-bearing producer with two same-block consumers --------------
+  // The scope.scope producer stays in block 310; both consumers in block 320
+  // use it directly and no clone is created.
   // CHECK-LABEL: func.func @sink_scope_i1_same_block_no_clone
   func.func @sink_scope_i1_same_block_no_clone(%arg0: tensor<8xi32>, %arg1: tensor<8xi32>, %arg2: tensor<8xi1>, %arg3: tensor<8xi1>) -> (tensor<8xi1>, tensor<8xi1>) {
     // CHECK: %[[SCOPE:.*]] = scope.scope : () -> tensor<8xi1> {
     %mask = scope.scope : () -> tensor<8xi1> {
       %cmp = arith.cmpi slt, %arg0, %arg1 : tensor<8xi32>
       scope.return %cmp : tensor<8xi1>
-    // CHECK: } {ssbuffer.block_id = 320
+    // CHECK: } {ssbuffer.block_id = 310
     } {ssbuffer.block_id = 310 : i32, ssbuffer.core_type = "VECTOR"}
     // CHECK: arith.andi %[[SCOPE]], %{{.*}} {ssbuffer.block_id = 320
     %c1 = arith.andi %mask, %arg2 {ssbuffer.block_id = 320 : i32, ssbuffer.core_type = "VECTOR"} : tensor<8xi1>
     // CHECK: arith.andi %[[SCOPE]], %{{.*}} {ssbuffer.block_id = 320
     %c2 = arith.andi %mask, %arg3 {ssbuffer.block_id = 320 : i32, ssbuffer.core_type = "VECTOR"} : tensor<8xi1>
-    // CHECK-NOT: scope.scope
     return %c1, %c2 : tensor<8xi1>, tensor<8xi1>
   }
 
