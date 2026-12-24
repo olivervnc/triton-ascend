@@ -406,6 +406,19 @@ private:
     return false;
   }
 
+  /// Two transfers from one producer block to the same consumer block can be
+  /// issued in either order, so a wait retained for one does not order the
+  /// other; the block-level graph cannot tell which transfer is later.
+  bool hasMultipleDependenciesToTarget(const llvm::SmallVectorImpl<Edge> &edges,
+                                       int target) const {
+    unsigned count = 0;
+    for (const Edge &edge : edges) {
+      if (edge.target == target && edge.dependency)
+        ++count;
+    }
+    return count > 1;
+  }
+
   /// Computes reachability using topological sorting and marks explicit
   /// dependencies with alternative paths as redundant.
   void analyzeRedundantEdges() {
@@ -448,6 +461,10 @@ private:
         if (isRedundant) {
           if (edge.dependency->type == DependencyType::VectorToCube &&
               !isRealRedundantVectorToCubeEdge(entry.first, edge.target)) {
+            continue;
+          }
+          if (edge.dependency->type == DependencyType::VectorToCube &&
+              hasMultipleDependenciesToTarget(entry.second, edge.target)) {
             continue;
           }
           edge.dependency->flagId = -1;
