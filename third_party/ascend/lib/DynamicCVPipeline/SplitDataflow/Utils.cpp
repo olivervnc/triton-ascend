@@ -32,6 +32,8 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Debug.h"
+#define DEBUG_TYPE "mte3-chain"
 
 using namespace mlir;
 using namespace llvm;
@@ -85,62 +87,49 @@ bool triton::is1DTensorDependency(mlir::Value depValue) {
   return false;
 }
 
-namespace {
-
-// Return the non-yield users of `value` when every one of them is of kind
-// `OpTy` and lives in `blockId`; return an empty vector as soon as a user of
-// another kind or in another block is found. scf.yield users are loop-carried
-// uses and are ignored.
-template <typename OpTy>
-llvm::SmallVector<mlir::Operation *> chainUsers(mlir::Value value,
-                                                int blockId) {
-  llvm::SmallVector<mlir::Operation *> users;
-  for (mlir::Operation *user : value.getUsers()) {
-    if (isa<scf::YieldOp>(user)) {
-      continue;
-    }
-    if (!isa<OpTy>(user) ||
-        CVPipeline::getOpBlockId(user).value_or(-1) != blockId) {
-      return {};
-    }
-    users.push_back(user);
-  }
-  return users;
-}
-
-} // namespace
-
 bool triton::isMte3ToFixForwardChain(mlir::Value transferredValue,
                                      int consumerBlockId) {
-  // transferredValue: apart from loop-carried yields, the only user must be a
-  // single addf in the consumer block.
-  auto addfUsers = chainUsers<arith::AddFOp>(transferredValue, consumerBlockId);
-  if (addfUsers.size() != 1) {
-    return false;
-  }
-  mlir::Operation *addfOp = addfUsers.front();
-
-  // addf: one or two mulf users, all in the consumer block.
-  auto mulfUsers =
-      chainUsers<arith::MulFOp>(addfOp->getResult(0), consumerBlockId);
-  if (mulfUsers.empty()) {
-    return false;
-  }
-  for (mlir::Operation *mulfOp : mulfUsers) {
-    // Each mulf: exactly one extract_slice user.
-    auto sliceUsers = chainUsers<tensor::ExtractSliceOp>(mulfOp->getResult(0),
-                                                         consumerBlockId);
-    if (sliceUsers.size() != 1) {
-      return false;
+  // A Cube->Vector transfer whose consumer chain ends in a GM store must
+  // release the vector side on PIPE_MTE3, after the store, rather than on
+  // PIPE_V. Follow every non-yield consumer path in the consumer block and
+  // require all of them to terminate in a store-like op.
+  llvm::SmallVector<mlir::Value> workList = {transferredValue};
+  llvm::DenseSet<mlir::Value> visited;
+  bool hasStore = false;
+  LLVM_DEBUG(llvm::dbgs() << "[mte3-chain] start " << transferredValue
+                          << " block=" << consumerBlockId << "\n");
+  while (!workList.empty()) {
+    mlir::Value value = workList.pop_back_val();
+    if (!visited.insert(value).second) {
+      continue;
     }
-    // Each extract_slice: exactly one materialize_in_destination user.
-    auto storeUsers = chainUsers<bufferization::MaterializeInDestinationOp>(
-        sliceUsers.front()->getResult(0), consumerBlockId);
-    if (storeUsers.size() != 1) {
-      return false;
+    for (mlir::Operation *user : value.getUsers()) {
+      if (isa<scf::YieldOp>(user)) {
+        continue;
+      }
+      LLVM_DEBUG(llvm::dbgs()
+                 << "[mte3-chain]   " << value << " -> " << user->getName()
+                 << " blk=" << CVPipeline::getOpBlockId(user).value_or(-1)
+                 << " store=" << CVPipeline::isStoreLike(user)
+                 << " res=" << user->getNumResults() << "\n");
+      if (CVPipeline::getOpBlockId(user).value_or(-1) != consumerBlockId) {
+        return false;
+      }
+      if (CVPipeline::isStoreLike(user)) {
+        hasStore = true;
+        continue;
+      }
+      if (user->getNumResults() == 0) {
+        return false;
+      }
+      for (mlir::Value result : user->getResults()) {
+        workList.push_back(result);
+      }
     }
   }
-  return true;
+  LLVM_DEBUG(llvm::dbgs() << "[mte3-chain] end " << transferredValue
+                          << " hasStore=" << hasStore << "\n");
+  return hasStore;
 }
 
 // Helper: ssbuffer.core_type
