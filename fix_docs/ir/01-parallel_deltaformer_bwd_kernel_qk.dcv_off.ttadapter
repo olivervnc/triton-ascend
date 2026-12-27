@@ -1,0 +1,282 @@
+#map = affine_map<(d0) -> (d0)>
+#map1 = affine_map<(d0, d1, d2) -> (d0, d2)>
+#map2 = affine_map<(d0, d1, d2) -> (d2, d1)>
+#map3 = affine_map<(d0, d1, d2) -> (d0, d1)>
+module attributes {hacc.target = #hacc.target<"Ascend950PR_9579">} {
+  func.func @parallel_deltaformer_bwd_kernel_qk(%arg0: memref<?xi8>, %arg1: memref<?xi8>, %arg2: memref<?xf16> {tt.tensor_kind = 1 : i32}, %arg3: memref<?xf16> {tt.tensor_kind = 1 : i32}, %arg4: memref<?xf16> {tt.tensor_kind = 0 : i32}, %arg5: memref<?xf16> {tt.tensor_kind = 0 : i32}, %arg6: memref<?xf16> {tt.tensor_kind = 0 : i32}, %arg7: memref<?xf16> {tt.tensor_kind = 0 : i32}, %arg8: memref<?xf32> {tt.tensor_kind = 0 : i32}, %arg9: memref<?xf16> {tt.tensor_kind = 0 : i32}, %arg10: memref<?xf32> {tt.tensor_kind = 0 : i32}, %arg11: i32, %arg12: i32, %arg13: i32, %arg14: i32, %arg15: i32, %arg16: i32, %arg17: i32, %arg18: i32, %arg19: i32) attributes {SyncBlockLockArgIdx = 0 : i64, WorkspaceArgIdx = 1 : i64, global_kernel = "local", mix_mode = "mix", parallel_mode = "simd"} {
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %cst = arith.constant 1.250000e-01 : f32
+    %cst_0 = arith.constant 0.180336878 : f32
+    %cst_1 = arith.constant 0.000000e+00 : f32
+    %cst_2 = arith.constant 0.000000e+00 : f16
+    %c64 = arith.constant 64 : index
+    %c64_i32 = arith.constant 64 : i32
+    %c64_i64 = arith.constant 64 : i64
+    %0 = tensor.empty() : tensor<64x64xf32>
+    %1 = linalg.fill ins(%cst_1 : f32) outs(%0 : tensor<64x64xf32>) -> tensor<64x64xf32>
+    %2 = tensor.empty() : tensor<64x64xf16>
+    %3 = linalg.fill ins(%cst_2 : f16) outs(%2 : tensor<64x64xf16>) -> tensor<64x64xf16>
+    %4 = linalg.fill ins(%cst_0 : f32) outs(%0 : tensor<64x64xf32>) -> tensor<64x64xf32>
+    %5 = linalg.fill ins(%cst : f32) outs(%0 : tensor<64x64xf32>) -> tensor<64x64xf32>
+    %6 = arith.extsi %arg17 : i32 to i64
+    %7 = arith.extsi %arg18 : i32 to i64
+    %8 = tensor.empty() : tensor<64xi32>
+    %9 = linalg.generic {indexing_maps = [#map], iterator_types = ["parallel"]} outs(%8 : tensor<64xi32>) attrs =  {tt.from_make_range, tt.make_range_offset = 0 : index, tt.make_range_size = 64 : index} {
+    ^bb0(%out: i32):
+      %64 = linalg.index 0 : index
+      %65 = arith.index_cast %64 : index to i32
+      linalg.yield %65 : i32
+    } -> tensor<64xi32>
+    %10 = arith.muli %6, %c64_i64 : i64
+    %11 = arith.index_cast %10 : i64 to index
+    %12 = arith.extsi %arg12 : i32 to i64
+    %13 = arith.muli %7, %c64_i64 : i64
+    %14 = arith.index_cast %13 : i64 to index
+    %15 = arith.muli %arg11, %c64_i32 : i32
+    %16 = arith.index_cast %15 : i32 to index
+    %17 = arith.muli %11, %16 : index
+    %18 = arith.addi %14, %17 : index
+    %19 = tensor.empty() : tensor<64x64xi32>
+    %broadcasted = linalg.broadcast ins(%9 : tensor<64xi32>) outs(%19 : tensor<64x64xi32>) dimensions = [0] 
+    %reinterpret_cast = memref.reinterpret_cast %arg4 to offset: [%18], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+    %alloc = memref.alloc() : memref<64x64xf16>
+    %20 = arith.addi %11, %c64 : index
+    %21 = arith.index_cast %arg12 : i32 to index
+    %22 = arith.maxsi %11, %21 : index
+    %23 = arith.minsi %20, %22 : index
+    %24 = arith.subi %23, %11 : index
+    %25 = arith.cmpi slt, %24, %c64 : index
+    scf.if %25 {
+      linalg.fill ins(%cst_2 : f16) outs(%alloc : memref<64x64xf16>)
+    } {hivm.unlikely_condition}
+    %subview = memref.subview %reinterpret_cast[0, 0] [%24, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+    %subview_3 = memref.subview %alloc[0, 0] [%24, 64] [1, 1] : memref<64x64xf16> to memref<?x64xf16, strided<[64, 1]>>
+    memref.copy %subview, %subview_3 : memref<?x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[64, 1]>>
+    %26 = bufferization.to_tensor %alloc restrict writable : memref<64x64xf16>
+    %27 = arith.index_cast %arg18 : i32 to index
+    %28 = arith.index_cast %arg11 : i32 to index
+    %29 = arith.muli %11, %28 : index
+    %30 = arith.addi %27, %29 : index
+    %reinterpret_cast_4 = memref.reinterpret_cast %arg8 to offset: [%30], sizes: [64], strides: [%28] : memref<?xf32> to memref<64xf32, strided<[?], offset: ?>>
+    %alloc_5 = memref.alloc() : memref<64xf32>
+    scf.if %25 {
+      linalg.fill ins(%cst_1 : f32) outs(%alloc_5 : memref<64xf32>)
+    } {hivm.unlikely_condition}
+    %subview_6 = memref.subview %reinterpret_cast_4[0] [%24] [1] : memref<64xf32, strided<[?], offset: ?>> to memref<?xf32, strided<[?], offset: ?>>
+    %subview_7 = memref.subview %alloc_5[0] [%24] [1] : memref<64xf32> to memref<?xf32, strided<[1]>>
+    memref.copy %subview_6, %subview_7 : memref<?xf32, strided<[?], offset: ?>> to memref<?xf32, strided<[1]>>
+    %31 = bufferization.to_tensor %alloc_5 restrict writable : memref<64xf32>
+    %reinterpret_cast_8 = memref.reinterpret_cast %arg9 to offset: [%30], sizes: [64], strides: [%28] : memref<?xf16> to memref<64xf16, strided<[?], offset: ?>>
+    %alloc_9 = memref.alloc() : memref<64xf16>
+    scf.if %25 {
+      linalg.fill ins(%cst_2 : f16) outs(%alloc_9 : memref<64xf16>)
+    } {hivm.unlikely_condition}
+    %subview_10 = memref.subview %reinterpret_cast_8[0] [%24] [1] : memref<64xf16, strided<[?], offset: ?>> to memref<?xf16, strided<[?], offset: ?>>
+    %subview_11 = memref.subview %alloc_9[0] [%24] [1] : memref<64xf16> to memref<?xf16, strided<[1]>>
+    memref.copy %subview_10, %subview_11 : memref<?xf16, strided<[?], offset: ?>> to memref<?xf16, strided<[1]>>
+    %32 = bufferization.to_tensor %alloc_9 restrict writable : memref<64xf16>
+    %reinterpret_cast_12 = memref.reinterpret_cast %arg6 to offset: [%18], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+    %alloc_13 = memref.alloc() : memref<64x64xf16>
+    scf.if %25 {
+      linalg.fill ins(%cst_2 : f16) outs(%alloc_13 : memref<64x64xf16>)
+    } {hivm.unlikely_condition}
+    %subview_14 = memref.subview %reinterpret_cast_12[0, 0] [%24, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+    %subview_15 = memref.subview %alloc_13[0, 0] [%24, 64] [1, 1] : memref<64x64xf16> to memref<?x64xf16, strided<[64, 1]>>
+    memref.copy %subview_14, %subview_15 : memref<?x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[64, 1]>>
+    %33 = bufferization.to_tensor %alloc_13 restrict writable : memref<64x64xf16>
+    %34 = arith.subf %3, %33 : tensor<64x64xf16>
+    %reinterpret_cast_16 = memref.reinterpret_cast %arg10 to offset: [%30], sizes: [64], strides: [%28] : memref<?xf32> to memref<64xf32, strided<[?], offset: ?>>
+    %alloc_17 = memref.alloc() : memref<64xf32>
+    scf.if %25 {
+      linalg.fill ins(%cst_1 : f32) outs(%alloc_17 : memref<64xf32>)
+    } {hivm.unlikely_condition}
+    %subview_18 = memref.subview %reinterpret_cast_16[0] [%24] [1] : memref<64xf32, strided<[?], offset: ?>> to memref<?xf32, strided<[?], offset: ?>>
+    %subview_19 = memref.subview %alloc_17[0] [%24] [1] : memref<64xf32> to memref<?xf32, strided<[1]>>
+    memref.copy %subview_18, %subview_19 : memref<?xf32, strided<[?], offset: ?>> to memref<?xf32, strided<[1]>>
+    %35 = bufferization.to_tensor %alloc_17 restrict writable : memref<64xf32>
+    %36 = arith.truncf %35 : tensor<64xf32> to tensor<64xf16>
+    %broadcasted_20 = linalg.broadcast ins(%31 : tensor<64xf32>) outs(%0 : tensor<64x64xf32>) dimensions = [1] 
+    %expanded = tensor.expand_shape %32 [[0, 1]] output_shape [64, 1] : tensor<64xf16> into tensor<64x1xf16>
+    %37 = arith.extf %expanded : tensor<64x1xf16> to tensor<64x1xf32>
+    %collapsed = tensor.collapse_shape %37 [[0, 1]] : tensor<64x1xf32> into tensor<64xf32>
+    %broadcasted_21 = linalg.broadcast ins(%collapsed : tensor<64xf32>) outs(%0 : tensor<64x64xf32>) dimensions = [1] 
+    %expanded_22 = tensor.expand_shape %36 [[0, 1]] output_shape [64, 1] : tensor<64xf16> into tensor<64x1xf16>
+    %38 = arith.extf %expanded_22 : tensor<64x1xf16> to tensor<64x1xf32>
+    %collapsed_23 = tensor.collapse_shape %38 [[0, 1]] : tensor<64x1xf32> into tensor<64xf32>
+    %broadcasted_24 = linalg.broadcast ins(%collapsed_23 : tensor<64xf32>) outs(%0 : tensor<64x64xf32>) dimensions = [1] 
+    %39 = scf.for %arg20 = %c0_i64 to %10 step %c64_i64 iter_args(%arg21 = %1) -> (tensor<64x64xf32>)  : i64 {
+      %64 = arith.index_cast %arg20 : i64 to index
+      %65 = arith.muli %64, %16 : index
+      %66 = arith.addi %14, %65 : index
+      %reinterpret_cast_41 = memref.reinterpret_cast %arg5 to offset: [%66], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+      %alloc_42 = memref.alloc() : memref<64x64xf16>
+      %67 = arith.addi %64, %c64 : index
+      %68 = arith.maxsi %64, %21 : index
+      %69 = arith.minsi %67, %68 : index
+      %70 = arith.subi %69, %64 : index
+      %71 = arith.cmpi slt, %70, %c64 : index
+      scf.if %71 {
+        linalg.fill ins(%cst_2 : f16) outs(%alloc_42 : memref<64x64xf16>)
+      } {hivm.unlikely_condition}
+      %subview_43 = memref.subview %reinterpret_cast_41[0, 0] [%70, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+      %subview_44 = memref.subview %alloc_42[0, 0] [%70, 64] [1, 1] : memref<64x64xf16> to memref<?x64xf16, strided<[64, 1]>>
+      memref.copy %subview_43, %subview_44 : memref<?x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[64, 1]>>
+      %72 = bufferization.to_tensor %alloc_42 restrict writable : memref<64x64xf16>
+      %transposed_45 = linalg.transpose ins(%72 : tensor<64x64xf16>) outs(%2 : tensor<64x64xf16>) permutation = [1, 0]  {implicit_load_permute}
+      %73 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%26, %transposed_45 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
+      %74 = arith.mulf %73, %4 : tensor<64x64xf32>
+      %75 = arith.subf %74, %broadcasted_20 : tensor<64x64xf32>
+      %76 = math.exp2 %75 : tensor<64x64xf32>
+      %77 = arith.mulf %76, %broadcasted_21 : tensor<64x64xf32>
+      %reinterpret_cast_46 = memref.reinterpret_cast %arg7 to offset: [%66], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+      %alloc_47 = memref.alloc() : memref<64x64xf16>
+      scf.if %71 {
+        linalg.fill ins(%cst_2 : f16) outs(%alloc_47 : memref<64x64xf16>)
+      } {hivm.unlikely_condition}
+      %subview_48 = memref.subview %reinterpret_cast_46[0, 0] [%70, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+      %subview_49 = memref.subview %alloc_47[0, 0] [%70, 64] [1, 1] : memref<64x64xf16> to memref<?x64xf16, strided<[64, 1]>>
+      memref.copy %subview_48, %subview_49 : memref<?x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[64, 1]>>
+      %78 = bufferization.to_tensor %alloc_47 restrict writable : memref<64x64xf16>
+      %transposed_50 = linalg.transpose ins(%78 : tensor<64x64xf16>) outs(%2 : tensor<64x64xf16>) permutation = [1, 0]  {implicit_load_permute}
+      %79 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%34, %transposed_50 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
+      %80 = arith.subf %79, %broadcasted_24 : tensor<64x64xf32>
+      %81 = arith.mulf %77, %80 : tensor<64x64xf32>
+      %82 = arith.truncf %81 : tensor<64x64xf32> to tensor<64x64xf16>
+      %83 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%82, %72 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%arg21 : tensor<64x64xf32>) -> tensor<64x64xf32>
+      scf.yield %83 : tensor<64x64xf32>
+    }
+    %reinterpret_cast_25 = memref.reinterpret_cast %arg5 to offset: [%18], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+    %alloc_26 = memref.alloc() : memref<64x64xf16>
+    scf.if %25 {
+      linalg.fill ins(%cst_2 : f16) outs(%alloc_26 : memref<64x64xf16>)
+    } {hivm.unlikely_condition}
+    %subview_27 = memref.subview %reinterpret_cast_25[0, 0] [%24, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+    %subview_28 = memref.subview %alloc_26[0, 0] [%24, 64] [1, 1] : memref<64x64xf16> to memref<?x64xf16, strided<[64, 1]>>
+    memref.copy %subview_27, %subview_28 : memref<?x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[64, 1]>>
+    %40 = bufferization.to_tensor %alloc_26 restrict writable : memref<64x64xf16>
+    %transposed = linalg.transpose ins(%40 : tensor<64x64xf16>) outs(%2 : tensor<64x64xf16>) permutation = [1, 0] 
+    %41 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%26, %transposed : tensor<64x64xf16>, tensor<64x64xf16>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
+    %42 = arith.mulf %41, %4 : tensor<64x64xf32>
+    %43 = arith.subf %42, %broadcasted_20 : tensor<64x64xf32>
+    %44 = math.exp2 %43 : tensor<64x64xf32>
+    %45 = arith.mulf %44, %broadcasted_21 : tensor<64x64xf32>
+    %reinterpret_cast_29 = memref.reinterpret_cast %arg7 to offset: [%18], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+    %alloc_30 = memref.alloc() : memref<64x64xf16>
+    scf.if %25 {
+      linalg.fill ins(%cst_2 : f16) outs(%alloc_30 : memref<64x64xf16>)
+    } {hivm.unlikely_condition}
+    %subview_31 = memref.subview %reinterpret_cast_29[0, 0] [%24, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+    %subview_32 = memref.subview %alloc_30[0, 0] [%24, 64] [1, 1] : memref<64x64xf16> to memref<?x64xf16, strided<[64, 1]>>
+    memref.copy %subview_31, %subview_32 : memref<?x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[64, 1]>>
+    %46 = bufferization.to_tensor %alloc_30 restrict writable : memref<64x64xf16>
+    %transposed_33 = linalg.transpose ins(%46 : tensor<64x64xf16>) outs(%2 : tensor<64x64xf16>) permutation = [1, 0]  {implicit_load_permute}
+    %47 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%34, %transposed_33 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
+    %48 = arith.subf %47, %broadcasted_24 : tensor<64x64xf32>
+    %broadcasted_34 = linalg.broadcast ins(%9 : tensor<64xi32>) outs(%19 : tensor<64x64xi32>) dimensions = [1] 
+    %49 = arith.cmpi slt, %broadcasted, %broadcasted_34 : tensor<64x64xi32>
+    %50 = arith.select %49, %45, %1 : tensor<64x64xi1>, tensor<64x64xf32>
+    %51 = arith.select %49, %48, %1 : tensor<64x64xi1>, tensor<64x64xf32>
+    %52 = arith.mulf %50, %51 : tensor<64x64xf32>
+    %53 = arith.truncf %52 : tensor<64x64xf32> to tensor<64x64xf16>
+    %54 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%53, %40 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%39 : tensor<64x64xf32>) -> tensor<64x64xf32>
+    %reinterpret_cast_35 = memref.reinterpret_cast %arg2 to offset: [%18], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+    %55 = arith.mulf %54, %5 : tensor<64x64xf32>
+    %56 = arith.truncf %55 : tensor<64x64xf32> to tensor<64x64xf16>
+    %extracted_slice = tensor.extract_slice %56[0, 0] [%24, 64] [1, 1] : tensor<64x64xf16> to tensor<?x64xf16>
+    %subview_36 = memref.subview %reinterpret_cast_35[0, 0] [%24, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+    bufferization.materialize_in_destination %extracted_slice in writable %subview_36 : (tensor<?x64xf16>, memref<?x64xf16, strided<[?, 1], offset: ?>>) -> ()
+    %transposed_37 = linalg.transpose ins(%53 : tensor<64x64xf16>) outs(%2 : tensor<64x64xf16>) permutation = [1, 0] 
+    %57 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%transposed_37, %26 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
+    %58 = arith.subf %3, %46 : tensor<64x64xf16>
+    %59 = arith.addi %6, %c1_i64 : i64
+    %60 = arith.muli %59, %c64_i64 : i64
+    %61 = scf.for %arg20 = %60 to %12 step %c64_i64 iter_args(%arg21 = %57) -> (tensor<64x64xf32>)  : i64 {
+      %64 = arith.index_cast %arg20 : i64 to index
+      %65 = arith.muli %64, %16 : index
+      %66 = arith.addi %14, %65 : index
+      %reinterpret_cast_41 = memref.reinterpret_cast %arg4 to offset: [%66], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+      %alloc_42 = memref.alloc() : memref<64x64xf16>
+      %67 = arith.addi %64, %c64 : index
+      %68 = arith.maxsi %64, %21 : index
+      %69 = arith.minsi %67, %68 : index
+      %70 = arith.subi %69, %64 : index
+      %71 = arith.cmpi slt, %70, %c64 : index
+      scf.if %71 {
+        linalg.fill ins(%cst_2 : f16) outs(%alloc_42 : memref<64x64xf16>)
+      } {hivm.unlikely_condition}
+      %subview_43 = memref.subview %reinterpret_cast_41[0, 0] [%70, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+      %subview_44 = memref.subview %alloc_42[0, 0] [%70, 64] [1, 1] : memref<64x64xf16> to memref<?x64xf16, strided<[64, 1]>>
+      memref.copy %subview_43, %subview_44 : memref<?x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[64, 1]>>
+      %72 = bufferization.to_tensor %alloc_42 restrict writable : memref<64x64xf16>
+      %transposed_45 = linalg.transpose ins(%72 : tensor<64x64xf16>) outs(%2 : tensor<64x64xf16>) permutation = [1, 0]  {implicit_load_permute}
+      %73 = arith.muli %64, %28 : index
+      %74 = arith.addi %27, %73 : index
+      %reinterpret_cast_46 = memref.reinterpret_cast %arg8 to offset: [%74], sizes: [64], strides: [%28] : memref<?xf32> to memref<64xf32, strided<[?], offset: ?>>
+      %alloc_47 = memref.alloc() : memref<64xf32>
+      scf.if %71 {
+        linalg.fill ins(%cst_1 : f32) outs(%alloc_47 : memref<64xf32>)
+      } {hivm.unlikely_condition}
+      %subview_48 = memref.subview %reinterpret_cast_46[0] [%70] [1] : memref<64xf32, strided<[?], offset: ?>> to memref<?xf32, strided<[?], offset: ?>>
+      %subview_49 = memref.subview %alloc_47[0] [%70] [1] : memref<64xf32> to memref<?xf32, strided<[1]>>
+      memref.copy %subview_48, %subview_49 : memref<?xf32, strided<[?], offset: ?>> to memref<?xf32, strided<[1]>>
+      %75 = bufferization.to_tensor %alloc_47 restrict writable : memref<64xf32>
+      %reinterpret_cast_50 = memref.reinterpret_cast %arg9 to offset: [%74], sizes: [64], strides: [%28] : memref<?xf16> to memref<64xf16, strided<[?], offset: ?>>
+      %alloc_51 = memref.alloc() : memref<64xf16>
+      scf.if %71 {
+        linalg.fill ins(%cst_2 : f16) outs(%alloc_51 : memref<64xf16>)
+      } {hivm.unlikely_condition}
+      %subview_52 = memref.subview %reinterpret_cast_50[0] [%70] [1] : memref<64xf16, strided<[?], offset: ?>> to memref<?xf16, strided<[?], offset: ?>>
+      %subview_53 = memref.subview %alloc_51[0] [%70] [1] : memref<64xf16> to memref<?xf16, strided<[1]>>
+      memref.copy %subview_52, %subview_53 : memref<?xf16, strided<[?], offset: ?>> to memref<?xf16, strided<[1]>>
+      %76 = bufferization.to_tensor %alloc_51 restrict writable : memref<64xf16>
+      %77 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%40, %transposed_45 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
+      %78 = arith.mulf %77, %4 : tensor<64x64xf32>
+      %broadcasted_54 = linalg.broadcast ins(%75 : tensor<64xf32>) outs(%0 : tensor<64x64xf32>) dimensions = [0] 
+      %79 = arith.subf %78, %broadcasted_54 : tensor<64x64xf32>
+      %80 = math.exp2 %79 : tensor<64x64xf32>
+      %expanded_55 = tensor.expand_shape %76 [[0, 1]] output_shape [1, 64] : tensor<64xf16> into tensor<1x64xf16>
+      %81 = arith.extf %expanded_55 : tensor<1x64xf16> to tensor<1x64xf32>
+      %collapsed_56 = tensor.collapse_shape %81 [[0, 1]] : tensor<1x64xf32> into tensor<64xf32>
+      %broadcasted_57 = linalg.broadcast ins(%collapsed_56 : tensor<64xf32>) outs(%0 : tensor<64x64xf32>) dimensions = [0] 
+      %82 = arith.mulf %80, %broadcasted_57 : tensor<64x64xf32>
+      %reinterpret_cast_58 = memref.reinterpret_cast %arg6 to offset: [%66], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+      %alloc_59 = memref.alloc() : memref<64x64xf16>
+      scf.if %71 {
+        linalg.fill ins(%cst_2 : f16) outs(%alloc_59 : memref<64x64xf16>)
+      } {hivm.unlikely_condition}
+      %subview_60 = memref.subview %reinterpret_cast_58[0, 0] [%70, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+      %subview_61 = memref.subview %alloc_59[0, 0] [%70, 64] [1, 1] : memref<64x64xf16> to memref<?x64xf16, strided<[64, 1]>>
+      memref.copy %subview_60, %subview_61 : memref<?x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[64, 1]>>
+      %83 = bufferization.to_tensor %alloc_59 restrict writable : memref<64x64xf16>
+      %transposed_62 = linalg.transpose ins(%83 : tensor<64x64xf16>) outs(%2 : tensor<64x64xf16>) permutation = [1, 0]  {implicit_load_permute}
+      %reinterpret_cast_63 = memref.reinterpret_cast %arg10 to offset: [%74], sizes: [64], strides: [%28] : memref<?xf32> to memref<64xf32, strided<[?], offset: ?>>
+      %alloc_64 = memref.alloc() : memref<64xf32>
+      scf.if %71 {
+        linalg.fill ins(%cst_1 : f32) outs(%alloc_64 : memref<64xf32>)
+      } {hivm.unlikely_condition}
+      %subview_65 = memref.subview %reinterpret_cast_63[0] [%70] [1] : memref<64xf32, strided<[?], offset: ?>> to memref<?xf32, strided<[?], offset: ?>>
+      %subview_66 = memref.subview %alloc_64[0] [%70] [1] : memref<64xf32> to memref<?xf32, strided<[1]>>
+      memref.copy %subview_65, %subview_66 : memref<?xf32, strided<[?], offset: ?>> to memref<?xf32, strided<[1]>>
+      %84 = bufferization.to_tensor %alloc_64 restrict writable : memref<64xf32>
+      %85 = arith.truncf %84 : tensor<64xf32> to tensor<64xf16>
+      %86 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%58, %transposed_62 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%1 : tensor<64x64xf32>) -> tensor<64x64xf32>
+      %expanded_67 = tensor.expand_shape %85 [[0, 1]] output_shape [1, 64] : tensor<64xf16> into tensor<1x64xf16>
+      %87 = arith.extf %expanded_67 : tensor<1x64xf16> to tensor<1x64xf32>
+      %collapsed_68 = tensor.collapse_shape %87 [[0, 1]] : tensor<1x64xf32> into tensor<64xf32>
+      %broadcasted_69 = linalg.broadcast ins(%collapsed_68 : tensor<64xf32>) outs(%0 : tensor<64x64xf32>) dimensions = [0] 
+      %88 = arith.subf %86, %broadcasted_69 : tensor<64x64xf32>
+      %89 = arith.mulf %82, %88 : tensor<64x64xf32>
+      %90 = arith.truncf %89 : tensor<64x64xf32> to tensor<64x64xf16>
+      %91 = linalg.matmul {indexing_maps = [#map1, #map2, #map3], input_precision = "ieee"} ins(%90, %72 : tensor<64x64xf16>, tensor<64x64xf16>) outs(%arg21 : tensor<64x64xf32>) -> tensor<64x64xf32>
+      scf.yield %91 : tensor<64x64xf32>
+    }
+    %reinterpret_cast_38 = memref.reinterpret_cast %arg3 to offset: [%18], sizes: [64, 64], strides: [%16, 1] : memref<?xf16> to memref<64x64xf16, strided<[?, 1], offset: ?>>
+    %62 = arith.mulf %61, %5 : tensor<64x64xf32>
+    %63 = arith.truncf %62 : tensor<64x64xf32> to tensor<64x64xf16>
+    %extracted_slice_39 = tensor.extract_slice %63[0, 0] [%24, 64] [1, 1] : tensor<64x64xf16> to tensor<?x64xf16>
+    %subview_40 = memref.subview %reinterpret_cast_38[0, 0] [%24, 64] [1, 1] : memref<64x64xf16, strided<[?, 1], offset: ?>> to memref<?x64xf16, strided<[?, 1], offset: ?>>
+    bufferization.materialize_in_destination %extracted_slice_39 in writable %subview_40 : (tensor<?x64xf16>, memref<?x64xf16, strided<[?, 1], offset: ?>>) -> ()
+    return
+  }
+}
