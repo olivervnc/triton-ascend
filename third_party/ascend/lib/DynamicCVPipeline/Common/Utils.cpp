@@ -440,6 +440,23 @@ bool isZeroAdd(mlir::Operation *op) {
   return false;
 }
 
+bool isZeroMergeOp(mlir::Operation *op, mlir::Value value) {
+  if (auto fill = dyn_cast<linalg::FillOp>(op)) {
+    if (fill.getNumDpsInits() != 1 || fill->getNumResults() != 1)
+      return false;
+    return fill.getDpsInitOperand(0)->get() == value &&
+           isZeroFillValue(fill.getResult(0));
+  }
+  auto select = dyn_cast<arith::SelectOp>(op);
+  if (!select)
+    return false;
+  Value trueVal = select.getTrueValue();
+  Value falseVal = select.getFalseValue();
+  if (trueVal != value && falseVal != value)
+    return false;
+  return isZeroFillValue(trueVal) || isZeroFillValue(falseVal);
+}
+
 // Read the `hivm.tightly_coupled_buffer<N>` id attached to a `memref.alloc`
 // via its `annotation.mark` user. Returns nullopt when no annotation with
 // a concrete id is present, or when `allocVal` is null.

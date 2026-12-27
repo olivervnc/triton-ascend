@@ -271,6 +271,11 @@ bool isViewLike(Operation *op);
 // (`arith.addf` / `arith.addi` carrying `ssbuffer.add_from_matmul`).
 bool isZeroFillValue(Value v);
 bool isZeroAdd(mlir::Operation *op);
+// Returns true when `op` only merges a zero fill with `value`: the in-place
+// zero `linalg.fill` initialising `value`, or an `arith.select` carrying
+// `value` against a zero fill. `value` reaches every consumer of the result,
+// so no vector op computes on the transferred data.
+bool isZeroMergeOp(mlir::Operation *op, mlir::Value value);
 
 // Read the `hivm.tightly_coupled_buffer<N>` id attached to a `memref.alloc`
 // via its `annotation.mark` user. Returns nullopt when no annotation with

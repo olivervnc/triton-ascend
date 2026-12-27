@@ -1348,7 +1348,8 @@ bool InterCoreTransferAndSyncPass::isStoreDirectlyInUserChain(
     }
     visited.insert(currVal);
 
-    for (Operation *user : currVal.getUsers()) {
+    for (OpOperand &use : currVal.getUses()) {
+      Operation *user = use.getOwner();
       // Check if user is a storage op
       if (CVPipeline::isStoreLike(user)) {
         hasStore = true;
@@ -1357,6 +1358,7 @@ bool InterCoreTransferAndSyncPass::isStoreDirectlyInUserChain(
 
       // Check if user is in skip range
       if (CVPipeline::isViewLike(user) || CVPipeline::isZeroAdd(user) ||
+          CVPipeline::isZeroMergeOp(user, currVal) ||
           user->hasAttr(CVPipeline::kForMayNotExec)) {
         // Continue traversing through skip ops
         for (Value result : user->getResults()) {
@@ -1386,14 +1388,15 @@ InterCoreTransferAndSyncPass::analyzeScalerUserChain(Value toTensorValue) {
       continue;
     }
 
-    for (Operation *user : currVal.getUsers()) {
+    for (OpOperand &use : currVal.getUses()) {
+      Operation *user = use.getOwner();
       // tensor.extract turns the transferred data into a scalar
       if (isa<tensor::ExtractOp>(user)) {
         hasScalerUser = true;
         continue;
       }
 
-      if (isNotVFOperation(user)) {
+      if (isNotVFOperation(user, currVal)) {
         for (Value result : user->getResults()) {
           if (!visited.count(result)) {
             workList.push_back(result);
@@ -1634,9 +1637,10 @@ void InterCoreTransferAndSyncPass::insertMemDepSync(
   LOG_DEBUG("[PIPE_MTE2 waitOp]: " << *waitOp << "\n");
 }
 
-bool InterCoreTransferAndSyncPass::isNotVFOperation(Operation *op) {
+bool InterCoreTransferAndSyncPass::isNotVFOperation(Operation *op,
+                                                    Value value) {
   return isa<tensor::ReshapeOp>(op) || CVPipeline::isZeroAdd(op) ||
-         CVPipeline::isViewLike(op);
+         CVPipeline::isZeroMergeOp(op, value) || CVPipeline::isViewLike(op);
 }
 
 std::optional<std::pair<Operation *, Operation *>>
@@ -1702,7 +1706,7 @@ InterCoreTransferAndSyncPass::matchCubeToVectorDirectStorePattern(
                                            commonLevelOps->second};
       }
 
-      if (isNotVFOperation(user)) {
+      if (isNotVFOperation(user, current)) {
         for (Value result : user->getResults()) {
           worklist.push_back(result);
         }

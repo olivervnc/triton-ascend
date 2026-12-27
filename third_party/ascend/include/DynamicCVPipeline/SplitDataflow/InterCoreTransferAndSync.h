@@ -216,7 +216,7 @@ private:
                         TransferSyncInsertPoint &insertPoint, int flag,
                         mlir::Location loc, bool isCubeToVector,
                         FlagIdReuseManager &flagIdReuseManager);
-  static bool isNotVFOperation(Operation *op);
+  static bool isNotVFOperation(Operation *op, mlir::Value value);
   static std::optional<std::pair<Operation *, Operation *>>
   getCommonLevelProducerConsumer(Operation *toTensorOp, Operation *storeOp);
   // Match a tagged VECTOR to_tensor whose user chain passes through only
