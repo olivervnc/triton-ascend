@@ -884,6 +884,19 @@ void DataDependencyAnalysisPass::analyzeExternalInputs(
   LOG_DEBUG("External input analysis complete.\n");
 }
 
+// Return the per-result core type index selected by a loop use of a value.
+static int getCoreTypeIndexForLoopUse(OpOperand &use) {
+  Operation *user = use.getOwner();
+  int operandIndex = use.getOperandNumber();
+  if (isa<scf::YieldOp>(user))
+    return operandIndex;
+  if (auto forOp = dyn_cast<scf::ForOp>(user)) {
+    int initBegin = forOp->getNumOperands() - forOp.getNumResults();
+    return operandIndex >= initBegin ? operandIndex - initBegin : 0;
+  }
+  return 0;
+}
+
 // Analyze C->V
 void DataDependencyAnalysisPass::analyzeExternalOutputs(
     DataDependencyInfo &info) {
@@ -924,16 +937,9 @@ void DataDependencyAnalysisPass::analyzeExternalOutputs(
       auto [isAllTranspoesd, transposedYieldOp] =
           isAllTransposedInVector(output);
 
-      for (mlir::Operation *user : output.getUsers()) {
-        int outputIndex = 0;
-        if (isa<scf::YieldOp>(user)) {
-          for (unsigned i = 0; i < user->getNumOperands(); ++i) {
-            if (user->getOperand(i) == output) {
-              outputIndex = i;
-              break;
-            }
-          }
-        }
+      for (OpOperand &use : output.getUses()) {
+        Operation *user = use.getOwner();
+        int outputIndex = getCoreTypeIndexForLoopUse(use);
         auto userCoreType = getCoreTypeWithIndex(user, outputIndex);
         if ((userCoreType == "")) {
           LOG_DEBUG(
